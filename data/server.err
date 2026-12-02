@@ -1,0 +1,14 @@
+Error: corpo demasiado grande
+    at IncomingMessage.<anonymous> (file:///C:/vendas-Marksuite/src/server.js:15:83)
+    at IncomingMessage.emit (node:events:509:28)
+    at addChunk (node:internal/streams/readable:563:12)
+    at readableAddChunkPushByteMode (node:internal/streams/readable:514:3)
+    at Readable.push (node:internal/streams/readable:394:5)
+    at HTTPParser.parserOnBody (node:_http_common:137:24) {
+  status: 413
+}
+[gemini] quota diária esgotada em gemini-3.1-flash-lite; a usar gemini-3.5-flash-lite
+[WA] erro ao enviar 401 {"error":{"message":"Authentication Error","code":190,"type":"OAuthException","fbtrace_id":"AShGYUrblfPIwdqfhaJI2O8"}}
+[WA] flush Authentication Error
+[WA] erro ao enviar 401 {"error":{"message":"Authentication Error","code":190,"type":"OAuthException","fbtrace_id":"AeORu4E5sBN0NMafaIjsjQ2"}}
+[WA] flush Authentication Error

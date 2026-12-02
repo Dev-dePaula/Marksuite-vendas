@@ -1,0 +1,12 @@
+{
+  "name": "vendas-marksuite",
+  "version": "0.1.0",
+  "description": "Agente de vendas do MarkSuite no WhatsApp (Gemini + base de conhecimento do sistema + SQLite). Passa o fecho a uma pessoa.",
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=.env src/server.js",
+    "test": "node --test test/unit.test.js",
+    "eval": "node --env-file=.env test/eval.js"
+  },
+  "engines": { "node": ">=22" }
+}

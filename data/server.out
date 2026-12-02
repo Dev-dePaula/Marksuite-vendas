@@ -1,0 +1,12 @@
+Vendas MarkSuite em http://localhost:3200  ·  base: 66 trechos / 11 temas
+WhatsApp: ativo · equipa: 5517992853162
+[WA] verificação do webhook: RECUSADA (token diferente)
+[gemini] wa:244999999999 gemini-3.1-flash-lite rodada 0 tentativa 0 -> 200 1830ms
+[gemini] wa:244999999999 gemini-3.1-flash-lite rodada 0 tentativa 0 -> 429 412ms
+[gemini] wa:244999999999 gemini-3.5-flash-lite rodada 0 tentativa 1 -> 200 1119ms
+[gemini] wa:244999999999 gemini-3.5-flash-lite rodada 1 tentativa 0 -> 200 2019ms
+[gemini] wa:244999999999 gemini-3.5-flash-lite rodada 0 tentativa 0 -> 200 967ms
+[gemini] wa:244999999999 gemini-3.5-flash-lite rodada 1 tentativa 0 -> 200 2140ms
+[gemini] wa:244999999999 gemini-3.5-flash-lite rodada 0 tentativa 0 -> 200 958ms
+[gemini] wa:244999999999 gemini-3.5-flash-lite rodada 1 tentativa 0 -> 200 1858ms
+[gemini] wa:244999999999 gemini-3.5-flash-lite rodada 2 tentativa 0 -> 200 2690ms

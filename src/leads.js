@@ -1,0 +1,126 @@
+// Leads: cadastro, pontuação, passagem a uma pessoa (handoff) e comandos da equipa/dono.
+import { getLead, putLead, recentLeads, addUnanswered, openUnanswered, resolveUnanswered } from './db.js';
+import { getSession, saveSession, phoneOfId, PREFIX } from './store.js';
+
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+export const PLANS = ['teste', 'basico', 'pro', 'empresarial']; // os mesmos do SuperAdmin do MarkSuite
+export const URGENCIA = ['agora', 'este_mes', 'a_pesquisar'];
+
+// ---------- telefones ----------
+export function normPhone(raw) {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (d.startsWith('00')) d = d.slice(2);
+  if (d.length === 9 && d[0] === '9') d = '244' + d; // telemóvel angolano sem indicativo
+  return /^\d{11,15}$/.test(d) ? d : null;
+}
+// NIF de empresa (10 dígitos) ou BI de pessoa singular (9 dígitos + 2 letras + 3 dígitos): validação de FORMATO
+const normNif = (raw) => String(raw || '').toUpperCase().replace(/[\s.-]/g, '');
+const nifOk = (raw) => { const d = normNif(raw); return /^\d{10}$/.test(d) || /^\d{9}[A-Z]{2}\d{3}$/.test(d); };
+
+// Números do Brasil: a Meta pode entregar o mesmo telemóvel com ou sem o 9.º dígito
+export const variants = (p) => (/^55\d{2}9\d{8}$/.test(p) ? [p, p.slice(0, 4) + p.slice(5)] : /^55\d{2}[6-9]\d{7}$/.test(p) ? [p, p.slice(0, 4) + '9' + p.slice(4)] : [p]);
+
+/** Equipa/dono que recebe os avisos de fecho (OWNER_PHONES). Sem a variável, um número fictício de desenvolvimento. */
+export const owners = () => {
+  const env = (process.env.OWNER_PHONES || '').split(',').map(normPhone).filter(Boolean);
+  return env.length ? env : ['244900000000'];
+};
+export const isOwner = (phone) => owners().some((o) => variants(o).includes(phone));
+export const link = (phone) => `https://wa.me/${phone}`;
+
+export function notifyOwners(text) {
+  for (const p of owners()) { const s = getSession(PREFIX + p); s.outbox.push({ type: 'text', text }); saveSession(s); }
+}
+
+/** Pontuação do lead (0–100). Quente ≥ 70, morno ≥ 40. */
+export function leadScore(l) {
+  let s = { agora: 40, este_mes: 25, a_pesquisar: 5 }[l.urgencia] ?? 10;
+  if (l.decisor === true) s += 25;
+  if ((l.users || 0) >= 5) s += 15; else if ((l.users || 0) >= 2) s += 8;
+  if ((l.interests || []).length >= 2) s += 10;
+  if (l.nif && l.email) s += 10;
+  s = Math.min(100, s);
+  return { pontos: s, nivel: s >= 70 ? 'QUENTE' : s >= 40 ? 'MORNO' : 'FRIO' };
+}
+
+/** Grava/actualiza o lead. Devolve { ok:false, erros } para o agente corrigir só o dado errado. */
+export function saveLead(session, d) {
+  const phone = phoneOfId(session.id), errors = {};
+  const name = String(d.name ?? '').trim(), company = String(d.company ?? '').trim(), email = String(d.email ?? '').trim().toLowerCase();
+  if (name.length < 2) errors.name = 'Informe o nome';
+  if (company.length < 2) errors.company = 'Informe o nome da empresa';
+  if (!EMAIL.test(email)) errors.email = 'E-mail inválido';
+  if (d.nif && !nifOk(d.nif)) errors.nif = 'NIF/BI inválido (NIF: 10 dígitos)';
+  const contactPhone = d.phone ? normPhone(d.phone) : phone;
+  if (d.phone && !contactPhone) errors.phone = 'Telefone inválido';
+  if (d.consent !== true) errors.consent = 'É necessário o consentimento para a equipa o contactar';
+  if (Object.keys(errors).length) return { ok: false, erros: errors };
+  const prev = getLead(phone), keep = (k, v) => v ?? prev?.[k] ?? null;
+  const lead = { ...prev, phone, contactPhone, name, company, email, nif: d.nif ? normNif(d.nif) : keep('nif'), role: keep('role', d.role), users: keep('users', d.users),
+    interests: d.interests ?? prev?.interests ?? [], dor: keep('dor', d.dor), sistemaAtual: keep('sistemaAtual', d.sistema_atual), decisor: keep('decisor', d.decisor),
+    urgencia: keep('urgencia', d.urgencia), planInterest: keep('planInterest', d.plan_interest), message: keep('message', d.message),
+    consent: true, consentAt: prev?.consentAt || new Date().toISOString(), status: prev?.status || 'NOVO', source: session.ad ? 'anuncio' : 'whatsapp', ad: session.ad ?? prev?.ad ?? null };
+  lead.score = leadScore(lead);
+  putLead(lead);
+  return { ok: true, lead: lead.name, empresa: lead.company, pontuacao: lead.score };
+}
+
+/** Passa a conversa a uma pessoa: avisa a equipa e silencia o agente para este cliente. */
+export function handoff(session, { motivo, resumo }) {
+  const phone = phoneOfId(session.id), lead = getLead(phone);
+  if (!lead) return { error: 'cadastro pendente: colete os dados e chame save_lead antes' };
+  Object.assign(lead, { handoffAt: new Date().toISOString(), handoffReason: motivo, summary: String(resumo || '').slice(0, 1000), score: leadScore(lead) });
+  putLead(lead);
+  session.handoff = true;
+  notifyOwners(`🔔 *Lead pronto para fecho* — ${lead.score.nivel} (${lead.score.pontos}/100) · ${motivo}\n${lead.name} — ${lead.company}${lead.role ? ' (' + lead.role + ')' : ''}${lead.decisor ? ' · decisor' : ''}\n📧 ${lead.email}${lead.nif ? ' · NIF ' + lead.nif : ''}${lead.users ? ' · ~' + lead.users + ' utilizadores' : ''}\nDor: ${lead.dor || '—'}\nUsa hoje: ${lead.sistemaAtual || '—'} · Urgência: ${lead.urgencia || '—'}\nInteresse: ${(lead.interests || []).join(', ') || '—'}${lead.planInterest ? ' · plano ' + lead.planInterest : ''}${lead.ad?.headline ? '\nAnúncio: ' + lead.ad.headline : ''}\n\n${lead.summary}\n\n👉 Responda pelo número da empresa: /r ${phone} sua mensagem\nOu abra a conversa: ${link(phone)}\nQuando acabar: /devolver ${phone} · /convertido ${phone} · /perdido ${phone}`);
+  return { ok: true, nota: 'Equipa avisada. Diga ao cliente que um colega continua a conversa por aqui; não responda mais depois disto.' };
+}
+
+export const HANDOFF_ACK = 'Perfeito! A nossa equipa já recebeu o seu pedido e continua esta conversa consigo por aqui. 🙏';
+
+/** Cliente já entregue à equipa: o modelo não é chamado; reencaminha ao dono e confirma só na 1.ª vez. */
+export function onHandoffMessage(session, text) {
+  const phone = phoneOfId(session.id), lead = getLead(phone);
+  notifyOwners(`💬 ${lead?.name || phone} (${link(phone)}): ${text.slice(0, 500)}`);
+  if (session.handoffAcked) return null;
+  session.handoffAcked = true;
+  return HANDOFF_ACK;
+}
+
+export function logUnanswered(session, question) {
+  addUnanswered(phoneOfId(session.id), question);
+  return { ok: true, nota: 'Dúvida registada para a equipa. Diga ao cliente que vai confirmar; não invente.' };
+}
+
+// ---------- comandos da equipa/dono (mensagens que começam por "/") ----------
+const HELP = 'Comandos: /leads · /r <nº> <mensagem> (responder ao cliente pelo número da empresa) · /devolver <nº> · /contactado <nº> · /convertido <nº> · /perdido <nº> · /duvidas · /resolvida <id>';
+export function ownerCommand(text) {
+  const [cmd, arg, ...rest] = text.trim().split(/\s+/), p = normPhone(arg);
+  const find = () => p && (getLead(p) || recentLeads(200).find((x) => variants(x.phone).includes(p)));
+  if (cmd === '/leads') {
+    const rows = recentLeads(10);
+    return rows.length ? rows.map((l) => `• ${l.name} — ${l.company} [${l.status}${l.score ? ' · ' + l.score.nivel : ''}${l.handoffAt && l.status === 'NOVO' ? ' · com a equipa' : ''}] ${l.phone}`).join('\n') : 'Ainda não há leads.';
+  }
+  if (cmd === '/duvidas') {
+    const q = openUnanswered(10);
+    return q.length ? 'Dúvidas sem resposta (acrescente à base de conhecimento):\n' + q.map((x) => `#${x.id} ${x.question}`).join('\n') : 'Não há dúvidas por resolver. 👍';
+  }
+  if (cmd === '/resolvida') return resolveUnanswered(arg) ? 'Marcada como resolvida.' : 'Id não encontrado.';
+  if (cmd === '/r') {
+    const l = find(), msg = rest.join(' ').trim();
+    if (!l) return 'Use: /r 244923000000 sua mensagem (o número do lead).';
+    if (!msg) return 'Escreva a mensagem depois do número.';
+    const s = getSession(PREFIX + l.phone); s.outbox.push({ type: 'text', text: msg.slice(0, 1500) }); saveSession(s);
+    return `✅ Enviado a ${l.name}.`;
+  }
+  if (['/devolver', '/contactado', '/convertido', '/perdido'].includes(cmd)) {
+    if (!p) return `Use: ${cmd} 244923000000`;
+    const l = find();
+    if (!l) return 'Lead não encontrado.';
+    if (cmd === '/devolver') { const s = getSession(PREFIX + l.phone); s.handoff = false; s.handoffAcked = false; saveSession(s); return `Conversa de ${l.name} devolvida ao agente.`; }
+    l.status = { '/contactado': 'CONTACTADO', '/convertido': 'CONVERTIDO', '/perdido': 'PERDIDO' }[cmd];
+    putLead(l);
+    return `${l.name}: estado ${l.status}.`;
+  }
+  return HELP;
+}

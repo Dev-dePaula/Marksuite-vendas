@@ -1,0 +1,26 @@
+{
+  "nome": "MarkSuite",
+  "resumo": "ERP de gestão completo para empresas angolanas: facturação, contabilidade, vendas, projectos, pessoas e direcção num só sistema, tudo ligado entre si.",
+  "modulos": [
+    { "nome": "Centro de Comando", "linha": "painel executivo da direcção" },
+    { "nome": "Facturação", "linha": "10 tipos de documento, IVA, retenção e cobrança automática por WhatsApp e e-mail" },
+    { "nome": "Contabilidade", "linha": "lançamentos automáticos, balancete, DRE e balanço" },
+    { "nome": "Financeiro", "linha": "caixa, recebimentos, despesas e fornecedores" },
+    { "nome": "Comercial (CRM)", "linha": "funil de vendas, follow-ups e propostas" },
+    { "nome": "Prospecção com IA", "linha": "encontra empresas-alvo e gera propostas em PDF" },
+    { "nome": "Projectos", "linha": "prazos e risco calculados automaticamente" },
+    { "nome": "Pessoas e Operações", "linha": "equipas, capacidade e processos" },
+    { "nome": "Universidade Corporativa", "linha": "formação interna" },
+    { "nome": "Decisões e Memória Corporativa", "linha": "decisões com justificação guardada" },
+    { "nome": "Estratégia (OKR) e Relatórios (BI)", "linha": "objectivos e indicadores do grupo" },
+    { "nome": "Central de Análise", "linha": "indicadores diários, alertas e análise por IA" },
+    { "nome": "Automação e IA", "linha": "7 agentes de IA e 6 automações" }
+  ],
+  "destaques": [
+    "Tudo ligado: a factura emitida lança sozinha na contabilidade e no painel",
+    "Feito para Angola: kwanzas, IVA, retenção, IVA cativo e calendário fiscal",
+    "Cobrança automática por WhatsApp e e-mail",
+    "Cada empresa isolada, com perfis de acesso e 2FA",
+    "Teste de 30 dias"
+  ]
+}
