@@ -34,6 +34,7 @@ export function verifyWebhook(url, res) {
   res.end(ok ? url.searchParams.get('hub.challenge') : 'forbidden');
 }
 
+const retryAt = new Map();
 const seen = new Set(); // evita processar a mesma mensagem duas vezes (a Meta reenvia)
 const busyN = new Map();
 const busy = (k) => (busyN.get(k) || 0) > 0;
@@ -74,8 +75,12 @@ export function startWhatsAppFlusher() {
     if (!waEnabled()) return;
     for (const s of allSessions()) {
       if (!s.id.startsWith(PREFIX) || !s.outbox.length || s.pending > 0 || busy(s.id.slice(PREFIX.length))) continue;
-      try { await deliver(s.id.slice(PREFIX.length), s.outbox.splice(0)); }
-      catch (e) { console.error('[WA] flush', e.message); }
+      const to = s.id.slice(PREFIX.length);
+      if (/^999\d{9}$/.test(to)) continue; // números do simulador: quem entrega é o /api/poll da página
+      if ((retryAt.get(to) || 0) > Date.now()) continue;
+      const items = s.outbox.splice(0);
+      try { await deliver(to, items); retryAt.delete(to); }
+      catch (e) { console.error('[WA] flush', e.message); s.outbox.unshift(...items); retryAt.set(to, Date.now() + 60_000); } // não perde a mensagem: tenta de novo em 1 min
     }
   }, 3000);
 }

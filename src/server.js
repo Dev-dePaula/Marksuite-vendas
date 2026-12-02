@@ -1,7 +1,8 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { getSession, PREFIX } from './store.js';
-import { handleMessage, agentName } from './agent.js';
+import { handleMessage, agentName, applyTrialNotice } from './agent.js';
+import { verify } from './signing.js';
 import { verifyWebhook, receiveWebhook, startWhatsAppFlusher, waEnabled } from './whatsapp.js';
 import { owners, isOwner } from './leads.js';
 import { stats } from './knowledge.js';
@@ -36,13 +37,22 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   // Requisição vinda do túnel público (Cloudflare): por defeito só o webhook. Com PUBLIC_CHAT=1 abre também o chat de cliente (nunca comandos da equipe)
   const remote = !!(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']);
+  const internal = url.pathname === '/internal/trial-notice'; // avisos do MarkSuite: protegidos por assinatura HMAC
   const chatPath = url.pathname === '/' || ['/api/sim', '/api/message', '/api/poll'].includes(url.pathname);
   const publicChat = remote && process.env.PUBLIC_CHAT === '1' && chatPath;
-  if (remote && !/^\/webhook\//.test(url.pathname) && !publicChat) { res.writeHead(404); return res.end('not found'); }
+  if (remote && !/^\/webhook\//.test(url.pathname) && !internal && !publicChat) { res.writeHead(404); return res.end('not found'); }
   try {
     if (publicChat && url.pathname === '/api/poll') { // visitante remoto: só números de teste do simulador, nunca o da equipe
       const ph = url.searchParams.get('phone') || '';
-      if (!/^2449\d{8}$/.test(ph) || isOwner(ph)) { res.writeHead(403); return res.end('forbidden'); }
+      if (!/^999\d{9}$/.test(ph) || isOwner(ph)) { res.writeHead(403); return res.end('forbidden'); }
+    }
+    if (internal) {
+      if (req.method !== 'POST') { res.writeHead(404); return res.end('not found'); }
+      const raw = await readRaw(req);
+      if (!verify([process.env.AGENT_NOTIFY_SECRET, process.env.AGENT_NOTIFY_SECRET_PREV], req.headers, 'POST', '/internal/trial-notice', raw)) { console.warn('[internal] aviso recusado (assinatura)'); res.writeHead(404); return res.end('not found'); }
+      let p; try { p = JSON.parse(raw); } catch { return json(res, { error: 'json inválido' }, 400); }
+      const r = applyTrialNotice(p);
+      return json(res, r, r.ok ? 200 : 400);
     }
     if (!/^\/webhook\//.test(url.pathname) && !publicChat && !simAllowed(req)) { res.writeHead(403); return res.end('forbidden'); }
     if (req.method === 'GET' && url.pathname === '/') {
@@ -54,7 +64,7 @@ http.createServer(async (req, res) => {
       const { phone, text } = await readBody(req);
       if (!phone || !text) return json(res, { error: 'phone e text são obrigatórios' }, 400);
       if (publicChat) { // visitante remoto: só números de teste do simulador (nunca o da equipe) e limite por IP para proteger o custo do modelo
-        if (!/^2449\d{8}$/.test(String(phone)) || isOwner(String(phone))) return json(res, { error: 'não permitido' }, 403);
+        if (!/^999\d{9}$/.test(String(phone)) || isOwner(String(phone))) return json(res, { error: 'não permitido' }, 403);
         if (ipTooMany(String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']))) return json(res, { items: [{ type: 'text', text: 'Recebemos muitas mensagens deste endereço. Tente novamente mais tarde.' }] });
       }
       const s = getSession(PREFIX + phone);

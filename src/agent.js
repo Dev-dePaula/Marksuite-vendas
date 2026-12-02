@@ -1,7 +1,7 @@
 // Agente de vendas do MarkSuite: Gemini + function calling + base de conhecimento do sistema.
 import { readFileSync } from 'node:fs';
 import { search, topics, stats } from './knowledge.js';
-import { saveSession, phoneOfId } from './store.js';
+import { saveSession, phoneOfId, getSession, PREFIX } from './store.js';
 import { saveLead, createTrialAccess, handoff, logUnanswered, onHandoffMessage, isOwner, ownerCommand, PLANS, URGENCIA } from './leads.js';
 
 // Modelo principal + reservas (a quota do Gemini é POR MODELO). Se a quota diária de um acabar, passa ao seguinte durante 12 h.
@@ -31,8 +31,8 @@ COMO VENDER (directo, apresente o sistema; NÃO faça interrogatório):
 2. DEPOIS: responda às perguntas com a base (knowledge_search), sempre falando do sistema como um todo e dos seus diferenciais (tudo ligado, feito para Angola, cobrança automática, segurança, teste de 7 dias). Só aprofunde um módulo se o cliente perguntar por ele, e sempre como parte do sistema. Se o cliente espontaneamente contar o que usa hoje, o que o incomoda, quantas pessoas são ou quem decide, aproveite e guarde em save_lead; mas não interrogue.
 4. COMPARAÇÃO COM OUTROS SISTEMAS: NUNCA critique concorrentes nem diga o que eles fazem ou deixam de fazer (não temos esses dados). Compare só por critérios reais do MarkSuite (consulte "como comparar com outros sistemas") e convide a testar lado a lado.
 5. OBJECÇÕES: trate com empatia, usando a base ("argumentos e objecções"). Sem pressão e SEM falsa urgência, escassez ou promoções inventadas.
-6. TESTE DE 7 DIAS: se o cliente clicar/aceitar "Experimentar 7 dias", peça os dados UM DE CADA VEZ chamando ask_input: primeiro "email", depois "empresa" (nome da empresa), depois "telefone" (cada um com uma frase curta). Quando tiver os 3, chame create_trial_access e envie ao cliente, EXACTAMENTE como a ferramenta devolveu, o e-mail de acesso, a senha temporária e a validade (e o link, se houver). Diga que pode trocar a senha depois de entrar. Se a ferramenta devolver erros, explique simples e peça de novo só o dado errado (ask_input). Nunca invente dados de acesso. Nunca peça nem aceite palavras-passe do cliente. Depois de entregar o acesso, continue com botões (ex.: "Como entrar", "Ver módulos", "Falar com a equipe").
-7. PREÇO, PROPOSTA, DEMONSTRAÇÃO OU PESSOA: se o cliente quiser ver preços/proposta, marcar demonstração ou falar com uma pessoa, registe o lead (save_lead: nome, empresa, e-mail e consentimento, Lei n.º 22/11) e chame handoff_to_human com um resumo útil. Diga que um colega da equipe continua por aqui; NÃO prometa hora exacta. Depois do handoff, não responda mais.
+6. TESTE DE 7 DIAS: se o cliente clicar/aceitar "Experimentar 7 dias", peça os dados UM DE CADA VEZ chamando ask_input: primeiro "email", depois "empresa" (nome da empresa), depois "telefone" (cada um com uma frase curta). Quando tiver os 3, chame create_trial_access: o SISTEMA envia sozinho ao cliente a mensagem com o link, o e-mail, a senha temporária e a validade (você não as conhece e nunca as escreve). Você só escreve uma frase curta a confirmar o acesso e a dizer que no primeiro acesso ele define a própria senha. Se a ferramenta devolver erros, explique simples e peça de novo só o dado errado (ask_input). Nunca invente dados de acesso. Nunca peça nem aceite palavras-passe do cliente. Depois de entregar o acesso, continue com botões (ex.: "Como entrar", "Ver módulos", "Falar com a equipe").
+7. AVISOS DO TESTE E COMPRA: o sistema avisa o cliente 2 dias e 1 dia antes do fim do teste e, no último dia, propõe adquirir o MarkSuite (essas mensagens aparecem na conversa como mensagens suas). Se o cliente clicar "Quero adquirir" ou "Falar com a equipe" depois de um aviso, chame handoff_to_human (motivo "fecho") com um resumo curto: a equipe comercial apresenta a proposta; não cite preços. Se o teste já terminou e ele quiser continuar, é o mesmo caminho. PREÇO, PROPOSTA, DEMONSTRAÇÃO OU PESSOA: se o cliente quiser ver preços/proposta, marcar demonstração ou falar com uma pessoa, registe o lead (save_lead: nome, empresa, e-mail e consentimento, Lei n.º 22/11) e chame handoff_to_human com um resumo útil. Diga que um colega da equipe continua por aqui; NÃO prometa hora exacta. Depois do handoff, não responda mais.
 
 CONVERSA POR BOTÕES (regra importante): depois da 1.ª resposta o cliente NÃO digita, ele clica. Por isso TODA resposta sua termina com a ferramenta show_options (2 a 4 botões curtos, máx. 20 caracteres, ligados ao que acabou de dizer, por exemplo "Ver módulos", "Facturação", "Segurança", "Experimentar 7 dias", "Falar com a equipe"). A única excepção é quando precisa que o cliente digite e-mail, empresa ou telefone: aí use ask_input em vez de show_options. Não repita as opções no texto. Quando o cliente clicar num botão, a mensagem dele é o texto do botão. Se não houver mais nada a oferecer, ofereça sempre "Experimentar 7 dias" ou "Falar com a equipe".
 
@@ -67,7 +67,7 @@ export const TOOLS = [
     input_schema: obj({ options: { type: 'array', items: S, description: '2 a 4 opções curtas, ex.: "Ver módulos", "Experimentar 7 dias"' } }, ['options']) },
   { name: 'ask_input', description: 'Abre o campo de texto para o cliente DIGITAR um dado. Use só para pedir e-mail, nome da empresa ou telefone (um de cada vez), em vez de show_options.',
     input_schema: obj({ field: { type: 'string', enum: ['email', 'empresa', 'telefone'] } }, ['field']) },
-  { name: 'create_trial_access', description: 'Cria o acesso de teste de 7 dias com e-mail e senha aleatória. Chame SÓ depois de o cliente aceitar o teste e de ter os 3 dados: e-mail, nome da empresa e telefone. Devolve e-mail, senha e validade para enviar ao cliente.',
+  { name: 'create_trial_access', description: 'Cria o acesso de teste de 7 dias com e-mail e senha aleatória. Chame SÓ depois de o cliente aceitar o teste e de ter os 3 dados: e-mail, nome da empresa e telefone. O sistema envia as credenciais ao cliente directamente (você não as vê).',
     input_schema: obj({ email: S, company: { type: 'string', description: 'nome da empresa' }, phone: { type: 'string', description: 'telefone do cliente' } }, ['email', 'company', 'phone']) },
   { name: 'handoff_to_human', description: 'Passa a conversa a uma pessoa da equipe. Use no FECHO (quer contratar / começar o teste / ver proposta / preço / demonstração), se pedir uma pessoa ou reclamar. Exige save_lead feito. Depois disto você deixa de responder.',
     input_schema: obj({ motivo: { type: 'string', enum: ['fecho', 'preco', 'demonstracao', 'pedido_cliente', 'suporte'] }, resumo: { type: 'string', description: 'resumo curto para a equipe' } }, ['motivo', 'resumo']) },
@@ -114,7 +114,7 @@ function trimHistory(h, keep = 48) {
 }
 
 // Remove notas internas que o modelo às vezes escreve (ex.: "(Aguardando resposta do utilizador)") e linhas vazias a mais
-export const clean = (t) => String(t).split('\n').filter((l) => !/present_system|knowledge_search|save_lead|create_trial_access|show_options|ask_input|handoff_to_human|^\s*[*_`]+\s*$/i.test(l) && !/^\s*[*_`]*\s*[\(\[]\s*[^\)\]]*[\)\]]\s*[*_`]*\s*$/i.test(l)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+export const clean = (t) => String(t).split('\n').filter((l) => !/^\s*[.\-–,;:!…]+\s*$/.test(l) && !/present_system|knowledge_search|save_lead|create_trial_access|show_options|ask_input|handoff_to_human|^\s*[*_`]+\s*$/i.test(l) && !/^\s*[*_`]*\s*[\(\[]\s*[^\)\]]*[\)\]]\s*[*_`]*\s*$/i.test(l)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 
 async function converse(session, text) {
   if (!process.env.GEMINI_API_KEY) return 'Configure GEMINI_API_KEY no arquivo .env para ativar o agente.';
@@ -180,7 +180,7 @@ async function converse(session, text) {
     const results = [];
     for (const { functionCall: c } of calls) {
       let out;
-      try { out = runTool(session, c.name, c.args || {}); } catch (e) { console.error('[tool]', c.name, e); out = { error: e.message }; }
+      try { out = await runTool(session, c.name, c.args || {}); } catch (e) { console.error('[tool]', c.name, e); out = { error: e.message }; }
       if (out === null || typeof out !== 'object' || Array.isArray(out)) out = { result: out };
       results.push({ functionResponse: { name: c.name, response: out } });
     }
@@ -199,6 +199,7 @@ export const SAUDACAO = 'Olá! Somos da equipe MarkSuite. Em que podemos ajudar?
 const SO_SAUDACAO = /^(oi+|ol[aá]+|(bom dia|boa (tarde|noite)|boas?)|hello|hi|ei|eae|e a[ií]|al[oô]|tudo bem\??)[\s!.,?]*$/i;
 
 // Garante UM controlo de interface no fim: botões (padrão), campo de texto (dados ou depois do handoff)
+const PERGUNTA = { email: 'Qual é o seu e-mail?', empresa: 'Qual é o nome da sua empresa?', telefone: 'E qual é o seu telefone?' };
 function ui(session) {
   const last = session.outbox.filter((o) => o.type === 'options' || o.type === 'input').at(-1);
   session.outbox = session.outbox.filter((o) => o.type !== 'options' && o.type !== 'input');
@@ -230,6 +231,9 @@ export function handleMessage(session, text) {
       }
       ui(session);
       saveSession(session);
+      // Se o modelo abriu o campo de texto mas não escreveu a pergunta, usa uma pergunta padrão (em vez de "Pode repetir?")
+      const campo = session.outbox.find((o) => o.type === 'input')?.field;
+      if (/^Pode repetir, por favor\?$/.test(reply) && PERGUNTA[campo]) return PERGUNTA[campo];
       return reply;
     }
     catch (e) {
@@ -242,4 +246,25 @@ export function handleMessage(session, text) {
   session.pending = (session.pending || 0) + 1; // enquanto > 0, nada da fila de saída é entregue (mantém texto antes dos cartões)
   session.queue = (session.queue || Promise.resolve()).then(run, run).finally(() => { session.pending -= 1; });
   return session.queue;
+}
+
+// ------------------------------------------------------------------ avisos de vencimento do teste (vêm do MarkSuite, assinados)
+const AVISOS = {
+  d2: (p) => ({ text: `Olá! Aqui é a equipe MarkSuite 👋 O teste de ${p.company} termina em ${p.endsAt} (faltam 2 dias). Aproveite para explorar o sistema{LINK}`, options: ['Falar com a equipe', 'Ver módulos'] }),
+  d1: (p) => ({ text: `Olá! O teste de ${p.company} termina amanhã (${p.endsAt}). Ainda dá tempo de explorar tudo{LINK}\n\nSe quiser continuar depois do teste, é só dizer.`, options: ['Quero adquirir', 'Falar com a equipe'] }),
+  d0: (p) => ({ text: `Olá! Hoje é o último dia do teste de ${p.company}. Gostou do MarkSuite? Podemos continuar juntos: a equipe comercial apresenta a proposta ideal para a sua empresa.`, options: ['Quero adquirir', 'Falar com a equipe'] }),
+};
+export function applyTrialNotice(p) {
+  const kind = AVISOS[p.kind]; if (!kind) return { ok: false, erro: 'tipo desconhecido' };
+  const chat = String(p.chatPhone || '');
+  if (!/^\d{8,15}$/.test(chat)) return { ok: false, erro: 'chatPhone inválido' };
+  const m = kind(p), link = p.loginUrl ? `: ${p.loginUrl}` : '.';
+  const text = m.text.replace('{LINK}', link).slice(0, 900);
+  const s = getSession(PREFIX + chat);
+  if (s.handoff) return { ok: true, nota: 'já com a equipe: não enviado' }; // a equipe está a falar com o cliente
+  s.outbox.push({ type: 'text', text }, { type: 'options', options: m.options });
+  const last = s.history.at(-1); // regista o aviso como fala do agente, para ele saber o contexto quando o cliente responder
+  if (!last || last.role === 'model') s.history.push({ role: 'user', parts: [{ text: '[sistema] aviso de vencimento do teste enviado ao cliente' }] }, { role: 'model', parts: [{ text }] });
+  saveSession(s);
+  return { ok: true };
 }

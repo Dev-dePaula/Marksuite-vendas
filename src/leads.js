@@ -1,5 +1,6 @@
 // Leads: cadastro, pontuação, passagem a uma pessoa (handoff) e comandos da equipe/dono.
 import { randomBytes, createHash } from 'node:crypto';
+import { marksuiteEnabled, createRemoteTrial } from './marksuite.js';
 import { db, getLead, putLead, recentLeads, addUnanswered, openUnanswered, resolveUnanswered } from './db.js';
 import { getSession, saveSession, phoneOfId, PREFIX } from './store.js';
 
@@ -67,10 +68,11 @@ export function saveLead(session, d) {
 }
 
 /**
- * Cria o acesso de teste de 7 dias. SIMULADO: gera um utilizador fictício com senha aleatória e guarda-o numa tabela local.
- * Quando o agente tiver acesso ao banco de teste do MarkSuite, é só trocar o INSERT abaixo pela criação real do utilizador.
+ * Cria o acesso de teste de 7 dias. Com LARAVEL_URL + AGENT_API_SECRET cria a empresa REAL no MarkSuite (pedido assinado com HMAC);
+ * sem isso fica em modo simulado (conta fictícia guardada só aqui). As credenciais vão directamente ao cliente por código:
+ * o modelo (Gemini) nunca vê a senha e ela não fica no histórico da conversa.
  */
-export function createTrialAccess(session, d) {
+export async function createTrialAccess(session, d) {
   const phone = phoneOfId(session.id), errors = {};
   const email = String(d.email ?? '').trim().toLowerCase(), company = String(d.company ?? d.empresa ?? '').trim();
   const contact = normPhone(d.phone ?? d.telefone);
@@ -78,20 +80,31 @@ export function createTrialAccess(session, d) {
   if (company.length < 2) errors.company = 'Informe o nome da empresa';
   if (!contact) errors.phone = 'Telefone inválido (com indicativo, ex.: 244923000000)';
   if (Object.keys(errors).length) return { ok: false, erros: errors };
-  const prev = db.prepare('SELECT email FROM trial_accounts WHERE email = ? AND expires_at > ?').get(email, Date.now());
-  if (prev) return { ok: false, erros: { email: 'Já existe um teste ativo para este e-mail' } };
-  const senha = randomBytes(9).toString('base64url'); // 12 caracteres aleatórios
-  const now = Date.now(), expires = now + 7 * 86400_000;
-  db.prepare('INSERT INTO trial_accounts (phone, email, company, contact, pass_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(phone, email, company, contact, createHash('sha256').update(senha).digest('hex'), now, expires);
+
+  let acc;
+  if (marksuiteEnabled()) {
+    const r = await createRemoteTrial({ email, company, phone: contact, chatPhone: phone });
+    if (!r.ok) return r.erros ? { ok: false, erros: r.erros } : { ok: false, erro: r.erro };
+    acc = { email: r.email, senha: r.password, url: r.loginUrl, ate: String(r.trialEndsAt || '').slice(0, 10), dias: r.trialDays || 7, real: true };
+  } else {
+    const prev = db.prepare('SELECT email FROM trial_accounts WHERE email = ? AND expires_at > ?').get(email, Date.now());
+    if (prev) return { ok: false, erros: { email: 'Já existe um teste ativo para este e-mail' } };
+    const senha = randomBytes(12).toString('base64url');
+    const now = Date.now(), expires = now + 7 * 86400_000;
+    db.prepare('INSERT INTO trial_accounts (phone, email, company, contact, pass_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(phone, email, company, contact, createHash('sha256').update(senha).digest('hex'), now, expires);
+    acc = { email, senha, url: process.env.TRIAL_URL || '', ate: new Date(expires).toISOString().slice(0, 10), dias: 7, real: false };
+  }
   const old = getLead(phone);
   const lead = { ...old, phone, contactPhone: contact, name: old?.name || company, company, email, consent: true, consentAt: old?.consentAt || new Date().toISOString(),
-    status: old?.status || 'NOVO', source: 'whatsapp', trialAt: new Date(now).toISOString(), trialEnds: new Date(expires).toISOString() };
+    status: old?.status || 'NOVO', source: 'whatsapp', trialAt: new Date().toISOString(), trialEnds: acc.ate };
   lead.score = leadScore(lead); putLead(lead);
-  notifyOwners(`🧪 *Novo teste de 7 dias* (conta simulada)
-${company} · ${email} · ${contact}
-${link(phone)}`);
-  return { ok: true, email, senha, validade_dias: 7, ate: new Date(expires).toISOString().slice(0, 10), link_de_acesso: process.env.TRIAL_URL || null };
+  notifyOwners(`🧪 *Novo teste de ${acc.dias} dias*${acc.real ? '' : ' (conta simulada)'}\n${company} · ${email} · ${contact}\n${link(phone)}`);
+  // Credenciais: mensagem montada aqui (nunca passa pelo modelo)
+  const fim = acc.ate ? acc.ate.split('-').reverse().join('/') : '';
+  session.outbox.push({ type: 'text', text: ['✅ *Acesso criado!*', '', acc.url ? `🌐 Entrar: ${acc.url}` : '', `📧 E-mail: ${acc.email}`, `🔑 Senha temporária: ${acc.senha}`,
+    `⏳ Teste de ${acc.dias} dias${fim ? ' (até ' + fim + ')' : ''}`, '', 'No primeiro acesso vai definir a sua própria senha.'].filter((x, i, arr) => x !== '' || (arr[i - 1] !== '' && i)).join('\n') });
+  return { ok: true, nota: 'As credenciais (e-mail, senha, link e validade) JÁ foram enviadas ao cliente directamente pelo sistema. Você não as conhece: NÃO as invente nem repita, e NÃO diga que foram enviadas por e-mail, SMS ou noutro canal: estão na mensagem logo abaixo nesta conversa. Escreva só uma frase curta a confirmar que o acesso foi criado e que no primeiro acesso ele define a própria senha.' };
 }
 
 /** Passa a conversa a uma pessoa: avisa a equipe e silencia o agente para este cliente. */

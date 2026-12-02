@@ -139,3 +139,50 @@ test('quem não é da equipe não executa comandos', async () => {
   assert.doesNotMatch(String(await handleMessage(cli, '/leads')), /Ana Dias/); // vai para o modelo (sem chave: aviso de configuração)
   assert.ok(!L.isOwner('244955555555'));
 });
+
+// ---------- integração com o MarkSuite: teste de 7 dias, credenciais, avisos de vencimento e assinatura HMAC ----------
+const S = await import('../src/signing.js');
+const { applyTrialNotice } = await import('../src/agent.js');
+delete process.env.LARAVEL_URL; delete process.env.AGENT_API_SECRET; // modo simulado
+
+test('teste de 7 dias: as credenciais vão ao cliente por código e o modelo nunca vê a senha', async () => {
+  const s = getSession('wa:244966000001');
+  const bad = await runTool(s, 'create_trial_access', { email: 'nao-email', company: 'X', phone: '12' });
+  assert.equal(bad.ok, false); assert.ok(bad.erros.email && bad.erros.company && bad.erros.phone);
+  const r = await runTool(s, 'create_trial_access', { email: 'Teste@Loja.ao', company: 'Loja do Teste', phone: '923111222' });
+  assert.equal(r.ok, true);
+  assert.ok(!('senha' in r) && !('password' in r));
+  const msg = s.outbox.find((o) => o.type === 'text' && /Acesso criado/.test(o.text));
+  assert.ok(msg, 'mensagem de credenciais'); assert.match(msg.text, /teste@loja\.ao/); assert.match(msg.text, /Senha temporária: \S{12,}/); assert.match(msg.text, /7 dias/);
+  assert.doesNotMatch(JSON.stringify(s.history), /Senha temporária/); // não fica no histórico enviado ao Gemini
+  assert.equal((await runTool(s, 'create_trial_access', { email: 'teste@loja.ao', company: 'Loja', phone: '923111222' })).ok, false); // 1 teste por e-mail
+  assert.ok(L.owners().length); assert.ok(getSession('wa:' + L.owners()[0]).outbox.some((o) => /Novo teste de 7 dias/.test(o.text)));
+});
+
+test('avisos de vencimento: 2 dias, 1 dia e proposta de compra no dia', () => {
+  const chat = '244966000002';
+  for (const [kind, rx, opt] of [['d2', /faltam 2 dias/, 'Falar com a equipe'], ['d1', /termina amanhã/, 'Quero adquirir'], ['d0', /último dia[\s\S]*proposta/, 'Quero adquirir']]) {
+    const s = getSession('wa:' + chat); s.outbox.length = 0;
+    assert.equal(applyTrialNotice({ chatPhone: chat, kind, company: 'Loja', endsAt: '09/12/2026', loginUrl: 'https://app.test/' }).ok, true);
+    const t = s.outbox.find((o) => o.type === 'text'), o = s.outbox.find((o) => o.type === 'options');
+    assert.match(t.text, rx); assert.ok(o.options.includes(opt));
+  }
+  assert.equal(applyTrialNotice({ chatPhone: 'abc', kind: 'd2' }).ok, false);
+  assert.equal(applyTrialNotice({ chatPhone: chat, kind: 'x' }).ok, false);
+  const h = getSession('wa:244966000003'); h.handoff = true; h.outbox.length = 0; // já com a equipe: não manda aviso automático
+  applyTrialNotice({ chatPhone: '244966000003', kind: 'd1', company: 'Y', endsAt: '1' }); assert.equal(h.outbox.length, 0);
+});
+
+test('assinatura HMAC: aceita o válido; recusa segredo errado, corpo alterado, relógio e replay', () => {
+  const secret = 'a'.repeat(40), body = '{"a":1}';
+  const hdr = (h) => Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]));
+  const h1 = hdr(S.signedHeaders(secret, 'POST', '/internal/trial-notice', body));
+  assert.equal(S.verify(['b'.repeat(40)], h1, 'POST', '/internal/trial-notice', body), false);        // segredo errado
+  assert.equal(S.verify([secret], h1, 'POST', '/internal/trial-notice', body + ' '), false);          // corpo alterado
+  assert.equal(S.verify([secret], h1, 'POST', '/outro', body), false);                                // caminho diferente
+  assert.equal(S.verify([secret], h1, 'POST', '/internal/trial-notice', body), true);
+  assert.equal(S.verify([secret], h1, 'POST', '/internal/trial-notice', body), false);                // replay do mesmo nonce
+  assert.equal(S.verify(['curto'], hdr(S.signedHeaders('curto', 'POST', '/x', body)), 'POST', '/x', body), false); // segredo fraco nunca vale
+  const old = hdr(S.signedHeaders(secret, 'POST', '/x', body)); old['x-ms-timestamp'] = String(Math.floor(Date.now() / 1000) - 600);
+  assert.equal(S.verify([secret], old, 'POST', '/x', body), false);                                   // fora da janela de tempo
+});

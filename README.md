@@ -62,3 +62,17 @@ Corra-o depois de alterar `knowledge/` ou as instruções em `src/agent.js`.
 ## Estrutura
 `src/agent.js` (instruções, ferramentas, Gemini) · `src/knowledge.js` (base e pesquisa) · `src/leads.js` (leads, pontuação, handoff, comandos) · `src/db.js` + `src/store.js` (SQLite) ·
 `src/whatsapp.js` + `src/wa-api.js` (Meta) · `src/server.js` · `public/index.html` (simulador) · `data/system.json` (cartão do sistema) · `test/`
+
+## Integração com o MarkSuite (teste de 7 dias automático)
+Quando o cliente aceita o teste e dá e-mail, empresa e telefone, o agente chama `POST /api/agent/trial` do `marksuite-laravel`, que cria a empresa
+(plano "teste", 7 dias), o utilizador dono com **senha aleatória de 16 caracteres** e o lead. O cliente recebe link, e-mail e senha numa mensagem montada
+**por código**: o Gemini nunca vê a senha e ela não fica no histórico. No primeiro acesso o MarkSuite **obriga a trocar a senha**.
+
+**Avisos de vencimento** (`php artisan trials:notify`, agendado de hora em hora, 08h–20h de Luanda): faltando 2 dias, faltando 1 dia e, no dia do vencimento,
+a proposta para adquirir ("Quero adquirir" passa a conversa à equipe). Cada aviso sai uma única vez. Depois do fim do teste o acesso à API é bloqueado
+(`TRIAL_ENFORCE`) até a conta passar a um plano pago. Configuração: ver `.env.example` aqui e as variáveis `AGENT_*`/`TRIAL_*` em `config/marksuite.php` do Laravel.
+
+**Segurança da ligação** (nos dois sentidos): HMAC-SHA256 com timestamp + nonce de uso único (anti-replay, janela de 60 s), corpo e caminho presos à assinatura,
+comparação em tempo constante, segredos de 32+ caracteres diferentes por sentido (rotação com `*_PREV`), falha fechada sem segredo, erro 404 igual para qualquer recusa,
+lista de IPs opcional, bloqueio automático de IP que insiste, tecto diário de testes, 1 teste por e-mail e por telefone, eventos de auditoria no Laravel.
+**Falta para produção:** HTTPS nos dois lados, e *templates* aprovados da Meta para avisos fora da janela de 24 h do WhatsApp.
