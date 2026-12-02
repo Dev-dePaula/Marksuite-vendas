@@ -11,6 +11,9 @@
   #app { width:100%; max-width:480px; display:flex; flex-direction:column; background:var(--bg); }
   header { background:var(--head); color:#fff; padding:10px 16px; font-weight:600; }
   header small { display:block; font-weight:400; opacity:.85; font-size:12px; }
+  #opts { display:none; flex-wrap:wrap; gap:8px; padding:10px; background:#f0f2f5; }
+  #opts button { flex:1 1 40%; background:#fff; color:#075e54; border:1px solid #128c7e; font-size:14px; padding:10px 12px; border-radius:20px; }
+  #opts button:hover { background:#e7f6f3; }
   header select { margin-top:6px; width:100%; padding:6px; border-radius:6px; border:0; font-size:13px; }
   #chat { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
   .msg { flex-shrink:0; max-width:86%; padding:8px 10px; border-radius:8px; background:var(--bot); white-space:pre-wrap; line-height:1.35; box-shadow:0 1px 1px #0002; }
@@ -27,24 +30,19 @@
 </head>
 <body>
 <div id="app">
-  <header><span id="title">Vendas MarkSuite</span> <small>simulador de WhatsApp (protótipo local) — escreva como:</small>
-    <select id="who"></select>
+  <header><span id="title">Vendas MarkSuite</span>
   </header>
   <div id="chat"></div>
-  <div class="chips" id="chips"></div>
+    <div id="opts"></div>
   <form id="form">
     <input id="text" placeholder="Digite uma mensagem" autocomplete="off" autofocus>
     <button>Enviar</button>
   </form>
 </div>
 <script>
-const chat = document.getElementById('chat'), who = document.getElementById('who');
+const chat = document.getElementById('chat');
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const CHIPS = {
-  cliente: ['Oi, vi o anúncio', 'A facturação é certificada pela AGT?', 'Como funciona a cobrança por WhatsApp?', 'Quanto custa?', 'Já uso Excel', 'Quero começar o teste de 30 dias'],
-  equipa: ['/leads', '/duvidas', '/ajuda'],
-};
-let phone = '', poller, isTeam = false;
+let phone = '', poller;
 
 function add(html, cls = '') {
   const d = document.createElement('div');
@@ -55,7 +53,21 @@ function add(html, cls = '') {
   return d;
 }
 
+const PLACEHOLDER = { email: 'Digite o seu e-mail', empresa: 'Digite o nome da empresa', telefone: 'Digite o seu telefone', mensagem: 'Digite uma mensagem' };
+function showUI(item) { // botões OU campo de texto, nunca os dois
+  const opts = document.getElementById('opts'), form = document.getElementById('form'), input = document.getElementById('text');
+  opts.innerHTML = '';
+  if (item.type === 'options') {
+    item.options.forEach((o) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = o; b.onclick = () => send(o); opts.appendChild(b); });
+    opts.style.display = 'flex'; form.style.display = 'none';
+  } else {
+    opts.style.display = 'none'; form.style.display = 'flex';
+    input.type = item.field === 'email' ? 'email' : item.field === 'telefone' ? 'tel' : 'text';
+    input.placeholder = PLACEHOLDER[item.field] || PLACEHOLDER.mensagem; input.focus();
+  }
+}
 function render(item) {
+  if (item.type === 'options' || item.type === 'input') return showUI(item);
   if (item.type === 'text') return add(esc(item.text));
   if (item.type === 'system') {
     const s = item.system;
@@ -63,23 +75,18 @@ function render(item) {
   }
 }
 
-function chips() {
-  const el = document.getElementById('chips');
-  el.innerHTML = (isTeam ? CHIPS.equipa : CHIPS.cliente).map((c) => `<button type="button">${esc(c)}</button>`).join('');
-}
-
 async function send(text) {
   if (!text || !phone) return;
   add(esc(text), 'me');
+  document.getElementById('opts').style.display = 'none'; document.getElementById('form').style.display = 'none'; // espera pela resposta
   const typing = add('digitando…');
-  const opt = who.selectedOptions[0];
   try {
     const r = await fetch('/api/message', { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ phone, text, ad: opt.dataset.ad ? JSON.parse(opt.dataset.ad) : undefined }) });
+      body: JSON.stringify({ phone, text }) });
     const data = await r.json();
     typing.remove();
     (data.items || [{ type: 'text', text: 'Erro: ' + data.error }]).forEach(render);
-  } catch (err) { typing.remove(); add('Erro de conexão'); }
+  } catch (err) { typing.remove(); add('Erro de conexão'); showUI({ type: 'input', field: 'mensagem' }); }
 }
 
 document.getElementById('form').addEventListener('submit', (e) => {
@@ -88,31 +95,18 @@ document.getElementById('form').addEventListener('submit', (e) => {
   input.value = '';
   send(text);
 });
-document.getElementById('chips').addEventListener('click', (e) => { if (e.target.tagName === 'BUTTON') send(e.target.textContent === '/ajuda' ? '/ajuda' : e.target.textContent); });
-
-function startPolling() { // mensagens assíncronas: avisos de fecho à equipa e respostas /r ao cliente
+function startPolling() { // mensagens assíncronas: avisos de fecho à equipe e respostas /r ao cliente
   clearInterval(poller);
   poller = setInterval(async () => {
     try { (await (await fetch('/api/poll?phone=' + phone)).json()).items.forEach(render); } catch {}
   }, 2000);
 }
 
-function pick() {
-  const o = who.selectedOptions[0];
-  phone = who.value; isTeam = o.dataset.team === '1';
-  chat.innerHTML = ''; add('Agora a escrever como ' + esc(o.textContent) + (isTeam ? '. Aqui chegam os avisos de fecho e usa-se /leads, /r, /devolver.' : '.'));
-  chips(); startPolling();
-}
-
 (async () => {
   const sim = await (await fetch('/api/sim')).json();
   document.getElementById('title').textContent = sim.agent;
-  const ad = esc(JSON.stringify({ headline: 'Facturas, cobranças e contabilidade num só sistema', body: 'Experimente o MarkSuite 30 dias' }));
-  who.innerHTML = `<option value="244999999999" data-ad="${ad}">Cliente que veio do anúncio</option>`
-    + '<option value="244988888888">Cliente sem anúncio (mensagem directa)</option>'
-    + `<option value="${esc(sim.owner)}" data-team="1">Equipa / dono (recebe avisos de fecho)</option>`;
-  who.addEventListener('change', pick);
-  pick();
+  phone = '2449' + Math.floor(10000000 + Math.random() * 89999999); // cada vez que a página abre é um cliente novo
+  startPolling();
 })();
 </script>
 </body>

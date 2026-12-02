@@ -6,13 +6,13 @@ assistente de gestão (`c:\agenteMarksuite`), que continua a servir os utilizado
 
 ## Rodar
 1. `.env` (já copiado das credenciais existentes; modelo em `.env.example`). Porta **3200** para não colidir com os outros projetos.
-2. `npm start` e abra http://localhost:3200. O seletor do topo escolhe **quem escreve**: cliente do anúncio, cliente directo ou equipa/dono.
+2. `npm start` e abra http://localhost:3200. O seletor do topo escolhe **quem escreve**: cliente do anúncio, cliente directo ou equipe/dono.
 3. `npm test`: 27 testes sem rede (recuperação da base, leads, handoff, comandos). `npm run eval`: **avaliação com o Gemini real** (ver abaixo).
 
 ## Como o agente "conhece o sistema de cabo a rabo"
 O agente **não responde de memória**. O conhecimento vive em `knowledge/*.md` (11 temas, 66 trechos), escrito a partir do código do `marksuite-laravel`
 (rotas, regras de negócio, páginas, segurança). A cada pergunta técnica o agente chama `knowledge_search`, recebe os trechos mais relevantes e responde só com eles.
-- Se a base não cobre a pergunta, diz que vai confirmar, **regista a dúvida** (`log_unanswered`) e oferece passar a um colega. A equipa vê com `/duvidas`, acrescenta o
+- Se a base não cobre a pergunta, diz que vai confirmar, **regista a dúvida** (`log_unanswered`) e oferece passar a um colega. A equipe vê com `/duvidas`, acrescenta o
   trecho a `knowledge/` e marca com `/resolvida <id>`. É assim que o agente melhora sem mexer em código.
 - Para atualizar o conhecimento: edite/adicione ficheiros `.md` (formato `## Título` + texto) e reinicie. Cada `##` é um trecho.
 - `knowledge/10-limites-e-o-que-nao-existe.md` lista o que **não** deve afirmar (AGT, preços, clientes, concorrentes, SAF-T, salários...).
@@ -27,20 +27,20 @@ O agente **não responde de memória**. O conhecimento vive em `knowledge/*.md` 
 | 05 direcção, decisões, análise | Centro de Comando, índice de saúde, decisões e memória, OKR, BI, alertas |
 | 06 IA e automação | 7 agentes, 6 automações |
 | 07 segurança | contas, 2FA, isolamento, protecções, cópias |
-| 08 começar, teste, perfis | registo, teste de 30 dias, quem pode escrever em quê |
+| 08 começar, teste, perfis | registo, teste de 7 dias, quem pode escrever em quê |
 | 09 argumentos e objecções | diferenciais reais, como comparar sem inventar, respostas a objecções |
 | 10 limites | o que não se sabe ou não existe |
 
 ## Fluxo de vendas
 O MarkSuite é apresentado **como um ERP de gestão completo, não por módulos**, e sem interrogatório de "qual é a sua dor".
 1. **1.ª resposta**: saudação ligada ao anúncio (a Meta envia o título/texto do anúncio Click-to-WhatsApp em `referral`) + apresentação do sistema + **cartão com o nome de todos
-   os módulos** (`data/system.json`; o código garante o envio do cartão mesmo que o modelo não chame a ferramenta) + convite "Quer experimentar 30 dias ou prefere que lhe explique algum ponto?".
+   os módulos** (`data/system.json`; o código garante o envio do cartão mesmo que o modelo não chame a ferramenta) + convite "Quer experimentar 7 dias ou prefere que lhe explique algum ponto?".
 2. Depois responde às perguntas com a base, sempre falando do sistema como um todo.
 3. Objecções → cadastro com consentimento (Lei n.º 22/11) → `save_lead` (pontuação QUENTE/MORNO/FRIO) → `handoff_to_human` no fecho.
 Para mudar a lista de módulos ou os destaques do cartão, edite `data/system.json`.
-Depois do handoff o agente **deixa de responder** àquele cliente; o modelo nem é chamado, e as mensagens do cliente vão para a equipa.
+Depois do handoff o agente **deixa de responder** àquele cliente; o modelo nem é chamado, e as mensagens do cliente vão para a equipe.
 
-## Comandos da equipa (números em `OWNER_PHONES`)
+## Comandos da equipe (números em `OWNER_PHONES`)
 `/leads` · `/r <nº> <mensagem>` (responde ao cliente **pelo número da empresa**) · `/devolver <nº>` (volta ao agente) · `/contactado|/convertido|/perdido <nº>` · `/duvidas` · `/resolvida <id>`
 
 ## Avaliação com o Gemini real (`npm run eval`)

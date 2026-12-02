@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getSession, allSessions, saveSession, PREFIX } from './store.js';
 import { handleMessage } from './agent.js';
-import { waEnabled, sendText } from './wa-api.js';
+import { waEnabled, sendText, sendOptions } from './wa-api.js';
 
 export { waEnabled };
 
@@ -9,6 +9,7 @@ export { waEnabled };
 async function deliver(to, items) {
   for (const it of items) {
     if (it.type === 'text') await sendText(to, it.text);
+    else if (it.type === 'options') await sendOptions(to, it.options);
     else if (it.type === 'system') {
       const s = it.system;
       await sendText(to, `*${s.nome}: ERP de gestão completo*\n${s.resumo}\n\n*O que inclui:*\n${s.modulos.map((m) => `• *${m.nome}*: ${m.linha}`).join('\n')}\n\n*Destaques:*\n${s.destaques.map((d) => `✔ ${d}`).join('\n')}`);
@@ -56,22 +57,18 @@ export function receiveWebhook(req, res, raw) {
 
 async function processMessage(m) {
   const from = m.from;
-  if (m.type !== 'text') return void (await sendText(from, 'Por enquanto só entendo mensagens de texto 🙂 Escreva o que precisa.'));
+  if (m.type === 'interactive') m = { ...m, type: 'text', text: { body: m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '' } };
+  if (m.type !== 'text' || !m.text?.body) return void (await sendText(from, 'Por enquanto só entendo mensagens de texto 🙂 Escreva o que precisa.'));
   busyN.set(from, (busyN.get(from) || 0) + 1);
   try {
     const s = getSession(PREFIX + from);
-    // Click-to-WhatsApp: a Meta envia `referral` com o anúncio de origem na 1.ª mensagem
-    if (m.referral && !s.ad) {
-      s.ad = { headline: String(m.referral.headline || '').slice(0, 150), body: String(m.referral.body || '').slice(0, 300), url: m.referral.source_url || null, sourceId: m.referral.source_id || null };
-      saveSession(s);
-    }
     const reply = await handleMessage(s, m.text.body);
     const items = s.outbox.splice(0);
     await deliver(from, [...(reply ? [{ type: 'text', text: reply }] : []), ...items]); // texto primeiro, cartões depois
   } finally { busyN.set(from, busyN.get(from) - 1); }
 }
 
-// Mensagens assíncronas (avisos de fecho à equipa, respostas /r da equipa ao cliente) saem para o WhatsApp a cada 3s
+// Mensagens assíncronas (avisos de fecho à equipe, respostas /r da equipe ao cliente) saem para o WhatsApp a cada 3s
 export function startWhatsAppFlusher() {
   setInterval(async () => {
     if (!waEnabled()) return;

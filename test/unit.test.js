@@ -1,4 +1,4 @@
-// Testes sem rede e sem modelo: recuperação da base de conhecimento, leads, handoff e comandos da equipa.
+// Testes sem rede e sem modelo: recuperação da base de conhecimento, leads, handoff e comandos da equipe.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -21,7 +21,7 @@ const RECALL = [
   ['quem pode aprovar despesas?', 'Perfis e permissões'],
   ['tem autenticação em dois passos 2FA?', 'Acesso e contas'],
   ['como funciona a prospecção com IA?', 'Prospecção com IA'],
-  ['quanto tempo dura o período de teste?', 'Teste de 30 dias'],
+  ['quanto tempo dura o período de teste?', 'Teste de 7 dias'],
   ['o sistema gera ficheiro SAF-T?', 'Funcionalidades que não existem'],
   ['tem folha de salários?', 'Funcionalidades que não existem'],
   ['o que é o índice de saúde da empresa?', 'Empresas do Grupo e índice de saúde'],
@@ -56,18 +56,18 @@ test('a base não afirma certificação AGT nem tem preços', () => {
   assert.doesNotMatch(all, /\b\d[\d .]*\s?(Kz|AOA)\b.*(mês|ano|plano)/i);
 });
 
-test('prompt: ordena consultar a base, proíbe inventar e usa o anúncio', () => {
-  const s = getSession('wa:244977000001'); s.ad = { headline: 'Facturação sem dor de cabeça' };
+test('prompt: ordena consultar a base, proíbe inventar e não cita anúncios', () => {
+  const s = getSession('wa:244977000001');
   const p = systemFor(s);
   assert.match(p, /knowledge_search/); assert.match(p, /NUNCA invente/); assert.match(p, /NÃO está validada pela AGT/);
-  assert.match(p, /Facturação sem dor de cabeça/); assert.match(p, /NUNCA critique concorrentes/);
+  assert.doesNotMatch(p, /anúncio/i); assert.match(p, /NUNCA critique concorrentes/);
   assert.match(p, /NÃO POR MÓDULOS/); assert.match(p, /present_system/); assert.match(p, /NÃO pergunte qual é a dor/);
   assert.match(p, /Facturação, Contabilidade, Financeiro, Comercial \(CRM\)/); // os módulos estão nomeados no prompt
 });
 
 test('o prompt manda convidar para o teste e proíbe perguntar pela dor', () => {
   const p = systemFor(getSession('wa:244977000009'));
-  assert.match(p, /Quer experimentar 30 dias ou prefere que lhe explique algum ponto/);
+  assert.match(p, /Quer experimentar 7 dias ou prefere que lhe explique algum ponto/);
   assert.match(p, /NÃO diga "diga-me o que precisa"/);
 });
 
@@ -110,7 +110,7 @@ test('lead: validações, consentimento e pontuação', () => {
   assert.equal(L.leadScore({ urgencia: 'a_pesquisar' }).nivel, 'FRIO');
 });
 
-test('fecho: handoff avisa a equipa, o agente cala-se e a equipa responde pelo mesmo número', async () => {
+test('fecho: handoff avisa a equipe, o agente cala-se e a equipe responde pelo mesmo número', async () => {
   const cli = getSession('wa:244977000001'), dono = getSession('wa:5517992853162');
   assert.match(L.handoff(getSession('wa:244000000000'), { motivo: 'fecho', resumo: 'x' }).error, /save_lead/);
   dono.outbox.length = 0;
@@ -120,8 +120,8 @@ test('fecho: handoff avisa a equipa, o agente cala-se e a equipa responde pelo m
   assert.equal(await handleMessage(cli, 'olá?'), null);
   assert.match(dono.outbox.at(-1).text, /olá\?/);
   cli.outbox.length = 0;
-  assert.match(await handleMessage(dono, '/r 244977000001 Olá Ana, sou o Paulo da equipa'), /Enviado a Ana Dias/);
-  assert.equal(cli.outbox[0].text, 'Olá Ana, sou o Paulo da equipa');
+  assert.match(await handleMessage(dono, '/r 244977000001 Olá Ana, sou o Paulo da equipe'), /Enviado a Ana Dias/);
+  assert.equal(cli.outbox[0].text, 'Olá Ana, sou o Paulo da equipe');
   assert.match(await handleMessage(dono, '/leads'), /Ana Dias[\s\S]*QUENTE/);
   assert.match(await handleMessage(dono, '/devolver 244977000001'), /devolvida/);
   assert.equal(cli.handoff, false);
@@ -134,7 +134,7 @@ test('/duvidas lista as perguntas sem resposta; o número brasileiro do dono é 
   assert.match(await handleMessage(dono, '/duvidas'), /Integra com o BAI/);
 });
 
-test('quem não é da equipa não executa comandos', async () => {
+test('quem não é da equipe não executa comandos', async () => {
   const cli = getSession('wa:244955555555');
   assert.doesNotMatch(String(await handleMessage(cli, '/leads')), /Ana Dias/); // vai para o modelo (sem chave: aviso de configuração)
   assert.ok(!L.isOwner('244955555555'));

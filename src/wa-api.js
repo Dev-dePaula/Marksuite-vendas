@@ -19,3 +19,13 @@ export async function waSend(to, message) {
 }
 
 export const sendText = (to, body) => waSend(to, { type: 'text', text: { body, preview_url: true } });
+
+// Botões (até 3) ou lista (4+) de resposta rápida; o cliente toca em vez de digitar
+export function sendOptions(to, options) {
+  const body = { text: 'Escolha uma opção:' };
+  const rows = options.map((o, i) => ({ id: 'o' + i, title: o.slice(0, 20) }));
+  const interactive = options.length <= 3
+    ? { type: 'button', body, action: { buttons: rows.map((r) => ({ type: 'reply', reply: r })) } }
+    : { type: 'list', body, action: { button: 'Ver opções', sections: [{ title: 'Opções', rows }] } };
+  return waSend(to, { type: 'interactive', interactive });
+}

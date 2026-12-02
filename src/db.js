@@ -25,6 +25,19 @@ db.exec(`
     history    TEXT NOT NULL               -- histórico da conversa com o Gemini (JSON)
   );
 
+  -- Contas de teste de 7 dias (SIMULADAS: ainda não ligadas ao banco do MarkSuite; a senha guarda-se só como hash)
+  CREATE TABLE IF NOT EXISTS trial_accounts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone      TEXT NOT NULL,
+    email      TEXT NOT NULL,
+    company    TEXT NOT NULL,
+    contact    TEXT NOT NULL,
+    pass_hash  TEXT NOT NULL,
+    simulated  INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+
   -- Perguntas que o agente não soube responder: alimentam a melhoria da base de conhecimento
   CREATE TABLE IF NOT EXISTS unanswered (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

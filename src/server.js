@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { getSession, PREFIX } from './store.js';
 import { handleMessage, agentName } from './agent.js';
 import { verifyWebhook, receiveWebhook, startWhatsAppFlusher, waEnabled } from './whatsapp.js';
-import { owners } from './leads.js';
+import { owners, isOwner } from './leads.js';
 import { stats } from './knowledge.js';
 
 const PORT = Number(process.env.PORT || 3200);
@@ -17,7 +17,7 @@ const readRaw = (req) => new Promise((resolve, reject) => {
   req.on('error', reject);
 });
 const readBody = async (req) => { const raw = await readRaw(req); try { return JSON.parse(raw || '{}'); } catch { return {}; } };
-// O simulador (/ e /api/*) pode agir como cliente OU como equipa, por isso só é aceite da própria máquina (ALLOW_REMOTE_SIM=1 desativa)
+// O simulador (/ e /api/*) pode agir como cliente OU como equipe, por isso só é aceite da própria máquina (ALLOW_REMOTE_SIM=1 desativa)
 const isLoopback = (a = '') => a === '::1' || a === '127.0.0.1' || a === '::ffff:127.0.0.1';
 const simAllowed = (req) => {
   if (process.env.ALLOW_REMOTE_SIM === '1') return true;
@@ -26,30 +26,42 @@ const simAllowed = (req) => {
   const o = req.headers.origin; // bloqueia páginas de outros sites a chamar o simulador pelo browser
   return !o || new URL(o).host === req.headers.host;
 };
+const ipHits = new Map();
+const ipTooMany = (ip) => { const now = Date.now(), a = (ipHits.get(ip) || []).filter((x) => now - x < 3_600_000); a.push(now); ipHits.set(ip, a); return a.length > 120; };
 const drain = (s) => s.outbox.splice(0);
 // Ordem de entrega: texto do agente primeiro e, depois, os cartões a que o texto se refere (reply nulo = já está com uma pessoa)
 export const orderItems = (items, reply) => [...(reply ? [{ type: 'text', text: reply }] : []), ...items];
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
-  // Requisição vinda do túnel público (Cloudflare): expõe só o webhook, nunca o simulador
-  if (req.headers['cf-connecting-ip'] && !/^\/webhook\//.test(url.pathname)) { res.writeHead(404); return res.end('not found'); }
+  // Requisição vinda do túnel público (Cloudflare): por defeito só o webhook. Com PUBLIC_CHAT=1 abre também o chat de cliente (nunca comandos da equipe)
+  const remote = !!(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']);
+  const chatPath = url.pathname === '/' || ['/api/sim', '/api/message', '/api/poll'].includes(url.pathname);
+  const publicChat = remote && process.env.PUBLIC_CHAT === '1' && chatPath;
+  if (remote && !/^\/webhook\//.test(url.pathname) && !publicChat) { res.writeHead(404); return res.end('not found'); }
   try {
-    if (!/^\/webhook\//.test(url.pathname) && !simAllowed(req)) { res.writeHead(403); return res.end('forbidden'); }
+    if (publicChat && url.pathname === '/api/poll') { // visitante remoto: só números de teste do simulador, nunca o da equipe
+      const ph = url.searchParams.get('phone') || '';
+      if (!/^2449\d{8}$/.test(ph) || isOwner(ph)) { res.writeHead(403); return res.end('forbidden'); }
+    }
+    if (!/^\/webhook\//.test(url.pathname) && !publicChat && !simAllowed(req)) { res.writeHead(403); return res.end('forbidden'); }
     if (req.method === 'GET' && url.pathname === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(readFileSync(pub('index.html')));
     }
-    if (url.pathname === '/api/sim') return json(res, { agent: agentName(), owner: owners()[0] }); // só simulador
+    if (url.pathname === '/api/sim') return json(res, { agent: agentName() }); // só simulador
     if (req.method === 'POST' && url.pathname === '/api/message') {
-      const { phone, text, ad } = await readBody(req);
+      const { phone, text } = await readBody(req);
       if (!phone || !text) return json(res, { error: 'phone e text são obrigatórios' }, 400);
+      if (publicChat) { // visitante remoto: só números de teste do simulador (nunca o da equipe) e limite por IP para proteger o custo do modelo
+        if (!/^2449\d{8}$/.test(String(phone)) || isOwner(String(phone))) return json(res, { error: 'não permitido' }, 403);
+        if (ipTooMany(String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']))) return json(res, { items: [{ type: 'text', text: 'Recebemos muitas mensagens deste endereço. Tente novamente mais tarde.' }] });
+      }
       const s = getSession(PREFIX + phone);
-      if (ad?.headline && !s.ad) s.ad = { headline: String(ad.headline).slice(0, 150), body: String(ad.body || '').slice(0, 300) }; // simula Click-to-WhatsApp
       const reply = await handleMessage(s, String(text).slice(0, 2000));
       return json(res, { items: orderItems(drain(s), reply) });
     }
-    if (url.pathname === '/api/poll') { // mensagens assíncronas (avisos à equipa, respostas /r)
+    if (url.pathname === '/api/poll') { // mensagens assíncronas (avisos à equipe, respostas /r)
       const ps = getSession(PREFIX + (url.searchParams.get('phone') || ''));
       return json(res, { items: ps.pending > 0 ? [] : drain(ps) });
     }
@@ -67,5 +79,5 @@ http.createServer(async (req, res) => {
   const k = stats();
   console.log(`${agentName()} em http://localhost:${PORT}  ·  base: ${k.trechos} trechos / ${k.ficheiros} temas`);
   startWhatsAppFlusher();
-  console.log(`WhatsApp: ${waEnabled() ? 'ativo' : 'desativado (faltam WA_TOKEN/WA_PHONE_NUMBER_ID)'} · equipa: ${owners().join(', ')}`);
+  console.log(`WhatsApp: ${waEnabled() ? 'ativo' : 'desativado (faltam WA_TOKEN/WA_PHONE_NUMBER_ID)'} · equipe: ${owners().join(', ')}`);
 });

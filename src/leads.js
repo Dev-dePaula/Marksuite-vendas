@@ -1,5 +1,6 @@
-// Leads: cadastro, pontuação, passagem a uma pessoa (handoff) e comandos da equipa/dono.
-import { getLead, putLead, recentLeads, addUnanswered, openUnanswered, resolveUnanswered } from './db.js';
+// Leads: cadastro, pontuação, passagem a uma pessoa (handoff) e comandos da equipe/dono.
+import { randomBytes, createHash } from 'node:crypto';
+import { db, getLead, putLead, recentLeads, addUnanswered, openUnanswered, resolveUnanswered } from './db.js';
 import { getSession, saveSession, phoneOfId, PREFIX } from './store.js';
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -20,7 +21,7 @@ const nifOk = (raw) => { const d = normNif(raw); return /^\d{10}$/.test(d) || /^
 // Números do Brasil: a Meta pode entregar o mesmo telemóvel com ou sem o 9.º dígito
 export const variants = (p) => (/^55\d{2}9\d{8}$/.test(p) ? [p, p.slice(0, 4) + p.slice(5)] : /^55\d{2}[6-9]\d{7}$/.test(p) ? [p, p.slice(0, 4) + '9' + p.slice(4)] : [p]);
 
-/** Equipa/dono que recebe os avisos de fecho (OWNER_PHONES). Sem a variável, um número fictício de desenvolvimento. */
+/** Equipe/dono que recebe os avisos de fecho (OWNER_PHONES). Sem a variável, um número fictício de desenvolvimento. */
 export const owners = () => {
   const env = (process.env.OWNER_PHONES || '').split(',').map(normPhone).filter(Boolean);
   return env.length ? env : ['244900000000'];
@@ -53,32 +54,60 @@ export function saveLead(session, d) {
   if (d.nif && !nifOk(d.nif)) errors.nif = 'NIF/BI inválido (NIF: 10 dígitos)';
   const contactPhone = d.phone ? normPhone(d.phone) : phone;
   if (d.phone && !contactPhone) errors.phone = 'Telefone inválido';
-  if (d.consent !== true) errors.consent = 'É necessário o consentimento para a equipa o contactar';
+  if (d.consent !== true) errors.consent = 'É necessário o consentimento para a equipe o contactar';
   if (Object.keys(errors).length) return { ok: false, erros: errors };
   const prev = getLead(phone), keep = (k, v) => v ?? prev?.[k] ?? null;
   const lead = { ...prev, phone, contactPhone, name, company, email, nif: d.nif ? normNif(d.nif) : keep('nif'), role: keep('role', d.role), users: keep('users', d.users),
     interests: d.interests ?? prev?.interests ?? [], dor: keep('dor', d.dor), sistemaAtual: keep('sistemaAtual', d.sistema_atual), decisor: keep('decisor', d.decisor),
     urgencia: keep('urgencia', d.urgencia), planInterest: keep('planInterest', d.plan_interest), message: keep('message', d.message),
-    consent: true, consentAt: prev?.consentAt || new Date().toISOString(), status: prev?.status || 'NOVO', source: session.ad ? 'anuncio' : 'whatsapp', ad: session.ad ?? prev?.ad ?? null };
+    consent: true, consentAt: prev?.consentAt || new Date().toISOString(), status: prev?.status || 'NOVO', source: 'whatsapp' };
   lead.score = leadScore(lead);
   putLead(lead);
   return { ok: true, lead: lead.name, empresa: lead.company, pontuacao: lead.score };
 }
 
-/** Passa a conversa a uma pessoa: avisa a equipa e silencia o agente para este cliente. */
+/**
+ * Cria o acesso de teste de 7 dias. SIMULADO: gera um utilizador fictício com senha aleatória e guarda-o numa tabela local.
+ * Quando o agente tiver acesso ao banco de teste do MarkSuite, é só trocar o INSERT abaixo pela criação real do utilizador.
+ */
+export function createTrialAccess(session, d) {
+  const phone = phoneOfId(session.id), errors = {};
+  const email = String(d.email ?? '').trim().toLowerCase(), company = String(d.company ?? d.empresa ?? '').trim();
+  const contact = normPhone(d.phone ?? d.telefone);
+  if (!EMAIL.test(email)) errors.email = 'E-mail inválido';
+  if (company.length < 2) errors.company = 'Informe o nome da empresa';
+  if (!contact) errors.phone = 'Telefone inválido (com indicativo, ex.: 244923000000)';
+  if (Object.keys(errors).length) return { ok: false, erros: errors };
+  const prev = db.prepare('SELECT email FROM trial_accounts WHERE email = ? AND expires_at > ?').get(email, Date.now());
+  if (prev) return { ok: false, erros: { email: 'Já existe um teste ativo para este e-mail' } };
+  const senha = randomBytes(9).toString('base64url'); // 12 caracteres aleatórios
+  const now = Date.now(), expires = now + 7 * 86400_000;
+  db.prepare('INSERT INTO trial_accounts (phone, email, company, contact, pass_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(phone, email, company, contact, createHash('sha256').update(senha).digest('hex'), now, expires);
+  const old = getLead(phone);
+  const lead = { ...old, phone, contactPhone: contact, name: old?.name || company, company, email, consent: true, consentAt: old?.consentAt || new Date().toISOString(),
+    status: old?.status || 'NOVO', source: 'whatsapp', trialAt: new Date(now).toISOString(), trialEnds: new Date(expires).toISOString() };
+  lead.score = leadScore(lead); putLead(lead);
+  notifyOwners(`🧪 *Novo teste de 7 dias* (conta simulada)
+${company} · ${email} · ${contact}
+${link(phone)}`);
+  return { ok: true, email, senha, validade_dias: 7, ate: new Date(expires).toISOString().slice(0, 10), link_de_acesso: process.env.TRIAL_URL || null };
+}
+
+/** Passa a conversa a uma pessoa: avisa a equipe e silencia o agente para este cliente. */
 export function handoff(session, { motivo, resumo }) {
   const phone = phoneOfId(session.id), lead = getLead(phone);
   if (!lead) return { error: 'cadastro pendente: colete os dados e chame save_lead antes' };
   Object.assign(lead, { handoffAt: new Date().toISOString(), handoffReason: motivo, summary: String(resumo || '').slice(0, 1000), score: leadScore(lead) });
   putLead(lead);
   session.handoff = true;
-  notifyOwners(`🔔 *Lead pronto para fecho* — ${lead.score.nivel} (${lead.score.pontos}/100) · ${motivo}\n${lead.name} — ${lead.company}${lead.role ? ' (' + lead.role + ')' : ''}${lead.decisor ? ' · decisor' : ''}\n📧 ${lead.email}${lead.nif ? ' · NIF ' + lead.nif : ''}${lead.users ? ' · ~' + lead.users + ' utilizadores' : ''}\nDor: ${lead.dor || '—'}\nUsa hoje: ${lead.sistemaAtual || '—'} · Urgência: ${lead.urgencia || '—'}\nInteresse: ${(lead.interests || []).join(', ') || '—'}${lead.planInterest ? ' · plano ' + lead.planInterest : ''}${lead.ad?.headline ? '\nAnúncio: ' + lead.ad.headline : ''}\n\n${lead.summary}\n\n👉 Responda pelo número da empresa: /r ${phone} sua mensagem\nOu abra a conversa: ${link(phone)}\nQuando acabar: /devolver ${phone} · /convertido ${phone} · /perdido ${phone}`);
-  return { ok: true, nota: 'Equipa avisada. Diga ao cliente que um colega continua a conversa por aqui; não responda mais depois disto.' };
+  notifyOwners(`🔔 *Lead pronto para fecho* — ${lead.score.nivel} (${lead.score.pontos}/100) · ${motivo}\n${lead.name} — ${lead.company}${lead.role ? ' (' + lead.role + ')' : ''}${lead.decisor ? ' · decisor' : ''}\n📧 ${lead.email}${lead.nif ? ' · NIF ' + lead.nif : ''}${lead.users ? ' · ~' + lead.users + ' utilizadores' : ''}\nDor: ${lead.dor || '—'}\nUsa hoje: ${lead.sistemaAtual || '—'} · Urgência: ${lead.urgencia || '—'}\nInteresse: ${(lead.interests || []).join(', ') || '—'}${lead.planInterest ? ' · plano ' + lead.planInterest : ''}\n\n${lead.summary}\n\n👉 Responda pelo número da empresa: /r ${phone} sua mensagem\nOu abra a conversa: ${link(phone)}\nQuando acabar: /devolver ${phone} · /convertido ${phone} · /perdido ${phone}`);
+  return { ok: true, nota: 'Equipe avisada. Diga ao cliente que um colega continua a conversa por aqui; não responda mais depois disto.' };
 }
 
-export const HANDOFF_ACK = 'Perfeito! A nossa equipa já recebeu o seu pedido e continua esta conversa consigo por aqui. 🙏';
+export const HANDOFF_ACK = 'Perfeito! A nossa equipe já recebeu o seu pedido e continua esta conversa consigo por aqui. 🙏';
 
-/** Cliente já entregue à equipa: o modelo não é chamado; reencaminha ao dono e confirma só na 1.ª vez. */
+/** Cliente já entregue à equipe: o modelo não é chamado; reencaminha ao dono e confirma só na 1.ª vez. */
 export function onHandoffMessage(session, text) {
   const phone = phoneOfId(session.id), lead = getLead(phone);
   notifyOwners(`💬 ${lead?.name || phone} (${link(phone)}): ${text.slice(0, 500)}`);
@@ -89,17 +118,17 @@ export function onHandoffMessage(session, text) {
 
 export function logUnanswered(session, question) {
   addUnanswered(phoneOfId(session.id), question);
-  return { ok: true, nota: 'Dúvida registada para a equipa. Diga ao cliente que vai confirmar; não invente.' };
+  return { ok: true, nota: 'Dúvida registada para a equipe. Diga ao cliente que vai confirmar; não invente.' };
 }
 
-// ---------- comandos da equipa/dono (mensagens que começam por "/") ----------
+// ---------- comandos da equipe/dono (mensagens que começam por "/") ----------
 const HELP = 'Comandos: /leads · /r <nº> <mensagem> (responder ao cliente pelo número da empresa) · /devolver <nº> · /contactado <nº> · /convertido <nº> · /perdido <nº> · /duvidas · /resolvida <id>';
 export function ownerCommand(text) {
   const [cmd, arg, ...rest] = text.trim().split(/\s+/), p = normPhone(arg);
   const find = () => p && (getLead(p) || recentLeads(200).find((x) => variants(x.phone).includes(p)));
   if (cmd === '/leads') {
     const rows = recentLeads(10);
-    return rows.length ? rows.map((l) => `• ${l.name} — ${l.company} [${l.status}${l.score ? ' · ' + l.score.nivel : ''}${l.handoffAt && l.status === 'NOVO' ? ' · com a equipa' : ''}] ${l.phone}`).join('\n') : 'Ainda não há leads.';
+    return rows.length ? rows.map((l) => `• ${l.name} — ${l.company} [${l.status}${l.score ? ' · ' + l.score.nivel : ''}${l.handoffAt && l.status === 'NOVO' ? ' · com a equipe' : ''}] ${l.phone}`).join('\n') : 'Ainda não há leads.';
   }
   if (cmd === '/duvidas') {
     const q = openUnanswered(10);
